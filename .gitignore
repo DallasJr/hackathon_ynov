@@ -1,2 +1,46 @@
+# Modèles et données générées
 datasets/dataset_v0.json
+models/phi3_medical/
+medical_dataset/processed/medical_dataset_clean.json
+
+# Secrets et variables d'environnement — ne JAMAIS committer
+.env
+*.env
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Environnements virtuels
+venv/
+.venv/
+env/
+.env/
+
+# Tests et cache
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Éditeurs et OS
 .DS_Store
+.idea/
+.vscode/
+Thumbs.db
+*.log
+
+# Clés et certificats
+*.pem
+*.key
+*.p12

@@ -1,0 +1,70 @@
+services:
+  triton:
+    build:
+      context: .
+      dockerfile: tritton_server/Dockerfile
+    image: techcorp-triton-phi35:latest
+    container_name: triton-phi35-financial
+    ports:
+      - "8000:8000"   # HTTP inference
+      - "8001:8001"   # gRPC
+      - "8002:8002"   # metrics
+    environment:
+      HF_MODEL: ${HF_MODEL:-microsoft/Phi-3.5-mini-instruct}
+      USE_LORA: ${USE_LORA:-false}
+      LORA_ADAPTER_PATH: ${LORA_ADAPTER_PATH:-/models/phi3_financial}
+      MAX_NEW_TOKENS: ${MAX_NEW_TOKENS:-256}
+      PRIVATE_REPO_TOKEN: ${PRIVATE_REPO_TOKEN:-}
+      HF_TOKEN: ${HF_TOKEN:-}
+      HF_HUB_DISABLE_XET: "1"
+      TRANSFORMERS_CACHE: /data/hf-cache
+      HF_HOME: /data/hf-cache
+    volumes:
+      - hf-cache:/data/hf-cache
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/v2/health/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 600s
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    image: techcorp-api:latest
+    container_name: techcorp-api
+    ports:
+      - "${API_PORT:-8080}:8080"
+    environment:
+      TRITON_URL: ${TRITON_URL:-http://triton:8000}
+      TRITON_MODEL: ${TRITON_MODEL:-phi35_financial}
+      TRITON_INFER_TIMEOUT: ${TRITON_INFER_TIMEOUT:-120}
+      TRITON_HEALTH_TIMEOUT: ${TRITON_HEALTH_TIMEOUT:-5}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+    depends_on:
+      triton:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    image: nginx:alpine
+    container_name: techcorp-web
+    ports:
+      - "${WEB_PORT:-3000}:80"
+    volumes:
+      - ./rendu/devweb:/usr/share/nginx/html:ro
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  hf-cache:

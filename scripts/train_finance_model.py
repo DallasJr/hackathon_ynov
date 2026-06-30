@@ -1,175 +1,227 @@
 #!/usr/bin/env python3
 """
-Financial AI Assistant Training Script
-Train a conversational AI model specialized in financial advice using curated dataset
+Pipeline d'entraînement LoRA — assistant financier (Phi-3-mini-4k-instruct).
+
+Charge un dataset JSON au format Alpaca (instruction / input / output) ou
+conversation / question-answer / input-output et fine-tune via QLoRA 4-bit.
+
+Sortie : répertoire du modèle fine-tuné (adapter LoRA).
 """
 
-import torch
+from __future__ import annotations
+
 import json
 import os
-from transformers import (
-    AutoTokenizer, AutoModelForCausalLM, 
-    TrainingArguments, Trainer, DataCollatorForLanguageModeling,
-    BitsAndBytesConfig
-)
-from peft import LoraConfig, get_peft_model, TaskType, prepare_model_for_kbit_training
-from datasets import Dataset
 import random
+import sys
+from pathlib import Path
+
+import torch
+from datasets import Dataset
+from peft import LoraConfig, TaskType, get_peft_model, prepare_model_for_kbit_training
+from transformers import (
+    AutoModelForCausalLM,
+    AutoTokenizer,
+    BitsAndBytesConfig,
+    DataCollatorForLanguageModeling,
+    Trainer,
+    TrainingArguments,
+)
+
+# Chemin du dataset par défaut : résolu depuis la racine du dépôt
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DATASET_PATH = str(_REPO_ROOT / "datasets" / "finance_dataset_final.json")
+
+FINANCIAL_SYSTEM_PROMPT = (
+    "You are a financial assistant specialized in helping financial analysts at "
+    "TechCorp Industries. You provide accurate and helpful information about "
+    "finance, investments, budgeting, trading, and economic concepts."
+)
+
+
+def _build_phi3_text(user_msg: str, assistant_msg: str) -> str:
+    """Formate un échange en prompt Phi-3 avec système financier."""
+    return (
+        f"<|system|>\n{FINANCIAL_SYSTEM_PROMPT}<|end|>\n"
+        f"<|user|>\n{user_msg}<|end|>\n"
+        f"<|assistant|>\n{assistant_msg}<|end|>"
+    )
+
+
+def _item_to_text(item: dict) -> str | None:
+    """
+    Convertit un élément du dataset en texte d'entraînement Phi-3.
+
+    Formats supportés (par ordre de priorité) :
+    1. Alpaca : instruction (+ input optionnel) / output
+    2. Conversation : liste [{role, content}, ...]
+    3. Question / answer
+    4. Input / output (legacy)
+    """
+    # Format Alpaca standard — correction du bug : instruction était ignoré
+    if "instruction" in item and "output" in item:
+        instruction = item.get("instruction", "").strip()
+        user_input = item.get("input", "").strip()
+        # Combine instruction et input si les deux sont présents
+        user_msg = f"{instruction}\n\n{user_input}".strip() if user_input else instruction
+        assistant_msg = item.get("output", "").strip()
+        if not user_msg or not assistant_msg:
+            return None
+        return _build_phi3_text(user_msg, assistant_msg)
+
+    # Format conversation [{role/content}, ...]
+    if "conversation" in item:
+        conversation = item["conversation"]
+        if isinstance(conversation, list) and len(conversation) >= 2:
+            user_msg = conversation[0].get("content", "").strip()
+            assistant_msg = conversation[1].get("content", "").strip()
+            if user_msg and assistant_msg:
+                return _build_phi3_text(user_msg, assistant_msg)
+        return None
+
+    # Format question / answer
+    if "question" in item and "answer" in item:
+        user_msg = item["question"].strip()
+        assistant_msg = item["answer"].strip()
+        if user_msg and assistant_msg:
+            return _build_phi3_text(user_msg, assistant_msg)
+        return None
+
+    # Format input / output (héritage)
+    if "input" in item and "output" in item:
+        user_msg = item["input"].strip()
+        assistant_msg = item["output"].strip()
+        if user_msg and assistant_msg:
+            return _build_phi3_text(user_msg, assistant_msg)
+
+    return None
+
 
 class FinanceModelTrainer:
-    def __init__(self, model_name="microsoft/Phi-3-mini-4k-instruct", dataset_path="../datasets/finance_dataset_final.json"):
-        """
-        Initialize trainer for financial AI assistant
-        Uses Phi-3-mini for efficient training on consumer hardware
-        """
+    """Entraîneur LoRA pour l'assistant financier Phi-3-mini."""
+
+    def __init__(
+        self,
+        model_name: str = "microsoft/Phi-3-mini-4k-instruct",
+        dataset_path: str = DEFAULT_DATASET_PATH,
+    ) -> None:
         self.model_name = model_name
         self.dataset_path = dataset_path
         self.tokenizer = None
         self.model = None
-        
-    def setup_model(self):
-        """Setup model with memory-efficient configuration"""
-        print(f"🤖 Loading model: {self.model_name}")
-        
-        # Load tokenizer with proper configuration
-        self.tokenizer = AutoTokenizer.from_pretrained(self.model_name, trust_remote_code=True)
+
+    def setup_model(self) -> None:
+        """Charge le modèle de base et configure LoRA + quantification 4-bit."""
+        print(f"Chargement du modèle : {self.model_name}")
+
+        self.tokenizer = AutoTokenizer.from_pretrained(
+            self.model_name, trust_remote_code=True
+        )
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
         self.tokenizer.padding_side = "right"
-        
-        # Enable 4-bit quantization for memory efficiency
+
+        quantization_config = None
         if torch.cuda.is_available():
             quantization_config = BitsAndBytesConfig(
                 load_in_4bit=True,
                 bnb_4bit_compute_dtype=torch.float16,
                 bnb_4bit_use_double_quant=True,
-                bnb_4bit_quant_type="nf4"
+                bnb_4bit_quant_type="nf4",
             )
-            print("🔧 4-bit quantization enabled")
+            print("Quantification 4-bit activée")
         else:
-            quantization_config = None
-            print("💻 Running in CPU mode")
-            
-        # Load model with appropriate settings
-        model_kwargs = {
+            print("GPU non détecté — mode CPU (très lent)")
+
+        model_kwargs: dict = {
             "torch_dtype": torch.float16 if torch.cuda.is_available() else torch.float32,
             "trust_remote_code": True,
             "low_cpu_mem_usage": True,
         }
-        
         if quantization_config:
             model_kwargs["quantization_config"] = quantization_config
             model_kwargs["device_map"] = "auto"
-        
-        self.model = AutoModelForCausalLM.from_pretrained(
-            self.model_name,
-            **model_kwargs
-        )
-        
-        # Move to device if not using quantization
+
+        self.model = AutoModelForCausalLM.from_pretrained(self.model_name, **model_kwargs)
+
         if not quantization_config and torch.cuda.is_available():
             self.model = self.model.cuda()
-        
-        # Resize embeddings if needed
+
         if len(self.tokenizer) > self.model.config.vocab_size:
             self.model.resize_token_embeddings(len(self.tokenizer))
-        
-        # Prepare for k-bit training if quantized
+
         if quantization_config:
             self.model = prepare_model_for_kbit_training(self.model)
-        
-        # Configure LoRA for efficient fine-tuning
+
         lora_config = LoraConfig(
-            r=16,  # Rank for adaptation
+            r=16,
             lora_alpha=32,
             target_modules=["qkv_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
             lora_dropout=0.1,
             bias="none",
             task_type=TaskType.CAUSAL_LM,
         )
-        
         self.model = get_peft_model(self.model, lora_config)
-        print(f"✅ Model ready with {self.model.num_parameters()} trainable parameters")
-        
-    def load_training_data(self):
-        """Load and prepare training data from JSON file"""
-        print(f"📂 Loading dataset: {self.dataset_path}")
-        
+        self.model.print_trainable_parameters()
+
+    def load_training_data(self) -> list[dict[str, str]]:
+        """Charge le dataset JSON et le convertit en textes d'entraînement."""
+        print(f"Chargement du dataset : {self.dataset_path}")
+
         if not os.path.exists(self.dataset_path):
-            print(f"❌ Dataset file not found: {self.dataset_path}")
-            print("Please ensure the dataset file exists or run generate_mixed_dataset.py first")
-            exit(1)
-        
+            print(f"Dataset introuvable : {self.dataset_path}")
+            print("Vérifiez le chemin ou générez le dataset d'abord.")
+            sys.exit(1)
+
         try:
-            with open(self.dataset_path, 'r', encoding='utf-8') as f:
+            with open(self.dataset_path, encoding="utf-8") as f:
                 dataset = json.load(f)
-            
-            print(f"✅ Loaded {len(dataset)} training examples")
-            
-            # Prepare text format for training
-            training_texts = []
-            for item in dataset:
-                if 'conversation' in item:
-                    # Handle conversation format
-                    conversation = item['conversation']
-                    if isinstance(conversation, list) and len(conversation) >= 2:
-                        user_msg = conversation[0].get('content', '')
-                        assistant_msg = conversation[1].get('content', '')
-                        text = f"<|user|>\n{user_msg}<|end|>\n<|assistant|>\n{assistant_msg}<|end|>"
-                    else:
-                        continue
-                elif 'question' in item and 'answer' in item:
-                    # Handle Q&A format
-                    text = f"<|user|>\n{item['question']}<|end|>\n<|assistant|>\n{item['answer']}<|end|>"
-                elif 'input' in item and 'output' in item:
-                    # Handle input/output format
-                    text = f"<|user|>\n{item['input']}<|end|>\n<|assistant|>\n{item['output']}<|end|>"
-                else:
-                    # Skip unknown formats
-                    continue
-                
+        except Exception as exc:
+            print(f"Erreur lors du chargement du dataset : {exc}")
+            sys.exit(1)
+
+        print(f"Exemples bruts chargés : {len(dataset)}")
+
+        training_texts: list[dict[str, str]] = []
+        for item in dataset:
+            text = _item_to_text(item)
+            if text:
                 training_texts.append({"text": text})
-            
-            print(f"📊 Prepared {len(training_texts)} training conversations")
-            return training_texts
-            
-        except Exception as e:
-            print(f"❌ Error loading dataset: {e}")
-            exit(1)
-    
-    def prepare_training_dataset(self, texts):
-        """Tokenize and prepare dataset for training"""
-        print("🔧 Tokenizing dataset...")
-        
-        def tokenize_function(examples):
-            # Tokenize with proper formatting
+
+        print(f"Exemples formatés : {len(training_texts)} / {len(dataset)}")
+        if not training_texts:
+            print("Aucun exemple valide — vérifiez le format du dataset.")
+            sys.exit(1)
+
+        return training_texts
+
+    def prepare_training_dataset(self, texts: list[dict[str, str]]) -> Dataset:
+        """Tokenise le dataset pour l'entraînement."""
+        print("Tokenisation du dataset...")
+
+        def tokenize_function(examples: dict) -> dict:
+            # Ne pas utiliser return_tensors="pt" dans .map() — retourner des listes
             tokenized = self.tokenizer(
                 examples["text"],
                 truncation=True,
                 padding="max_length",
-                max_length=512,  # Reasonable length for financial conversations
-                return_tensors="pt"
+                max_length=512,
             )
-            # Set labels for language modeling
-            tokenized["labels"] = tokenized["input_ids"].clone()
+            tokenized["labels"] = [ids[:] for ids in tokenized["input_ids"]]
             return tokenized
-        
-        # Convert to HuggingFace Dataset
+
         hf_dataset = Dataset.from_list(texts)
-        tokenized_dataset = hf_dataset.map(
-            tokenize_function, 
-            batched=True, 
-            remove_columns=["text"]
-        )
-        
-        print(f"✅ Dataset tokenized and ready for training")
-        return tokenized_dataset
-    
-    def train_model(self, dataset, output_dir="./finance_model_trained", epochs=3):
-        """Train the financial assistant model"""
-        print("🚀 Starting model training...")
-        
-        # Training configuration
+        return hf_dataset.map(tokenize_function, batched=True, remove_columns=["text"])
+
+    def train_model(
+        self,
+        dataset: Dataset,
+        output_dir: str = "./finance_model_trained",
+        epochs: int = 3,
+    ) -> None:
+        """Lance l'entraînement LoRA."""
+        print("Démarrage de l'entraînement...")
+
         training_args = TrainingArguments(
             output_dir=output_dir,
             num_train_epochs=epochs,
@@ -183,16 +235,14 @@ class FinanceModelTrainer:
             remove_unused_columns=False,
             dataloader_drop_last=True,
             no_cuda=not torch.cuda.is_available(),
-            fp16=torch.cuda.is_available(),  # Use mixed precision if GPU available
+            fp16=torch.cuda.is_available(),
         )
-        
-        # Data collator for language modeling
+
         data_collator = DataCollatorForLanguageModeling(
             tokenizer=self.tokenizer,
             mlm=False,
         )
-        
-        # Initialize trainer
+
         trainer = Trainer(
             model=self.model,
             args=training_args,
@@ -200,60 +250,52 @@ class FinanceModelTrainer:
             processing_class=self.tokenizer,
             data_collator=data_collator,
         )
-        
-        # Train the model
-        print("⏳ Training in progress...")
+
         trainer.train()
         trainer.save_model()
-        
-        print(f"✅ Training completed! Model saved to {output_dir}")
-    
-    def test_model(self, test_prompts=None):
-        """Test the trained model with sample prompts"""
+        print(f"Entraînement terminé — modèle sauvegardé dans : {output_dir}")
+
+    def test_model(self, test_prompts: list[str] | None = None) -> None:
+        """Teste le modèle avec quelques prompts financiers."""
         if test_prompts is None:
             test_prompts = [
                 "What is the best way to start investing?",
                 "How should I create a budget?",
                 "Explain compound interest to me",
                 "What are the risks of cryptocurrency?",
-                "How do I save for retirement?"
+                "How do I save for retirement?",
             ]
-        
-        print("\n🧪 Testing trained model:")
-        print("-" * 50)
-        
+
+        print("\n--- Tests du modèle entraîné ---")
         self.model.eval()
         for prompt in test_prompts:
-            print(f"\n👤 User: {prompt}")
-            
+            print(f"\nUtilisateur : {prompt}")
             try:
                 response = self.generate_response(prompt)
-                print(f"🤖 Assistant: {response}")
-            except Exception as e:
-                print(f"❌ Error generating response: {e}")
-    
-    def generate_response(self, prompt, max_tokens=150):
-        """Generate response using the trained model"""
-        # Format input for Phi-3
-        formatted_input = f"<|user|>\n{prompt}<|end|>\n<|assistant|>\n"
-        
-        # Tokenize
+                print(f"Assistant : {response}")
+            except Exception as exc:
+                print(f"Erreur lors de la génération : {exc}")
+
+    def generate_response(self, prompt: str, max_tokens: int = 150) -> str:
+        """Génère une réponse du modèle fine-tuné pour un prompt donné."""
+        formatted_input = (
+            f"<|system|>\n{FINANCIAL_SYSTEM_PROMPT}<|end|>\n"
+            f"<|user|>\n{prompt}<|end|>\n"
+            f"<|assistant|>\n"
+        )
         inputs = self.tokenizer(
-            formatted_input, 
+            formatted_input,
             return_tensors="pt",
             truncation=True,
-            max_length=512
+            max_length=512,
         )
-        
-        # Move to device
         if torch.cuda.is_available() and next(self.model.parameters()).is_cuda:
             inputs = {k: v.cuda() for k, v in inputs.items()}
-        
-        # Generate response
+
         with torch.no_grad():
             outputs = self.model.generate(
-                input_ids=inputs['input_ids'],
-                attention_mask=inputs.get('attention_mask'),
+                input_ids=inputs["input_ids"],
+                attention_mask=inputs.get("attention_mask"),
                 max_new_tokens=max_tokens,
                 temperature=0.7,
                 do_sample=True,
@@ -261,55 +303,36 @@ class FinanceModelTrainer:
                 repetition_penalty=1.1,
                 pad_token_id=self.tokenizer.eos_token_id,
                 eos_token_id=self.tokenizer.eos_token_id,
-                use_cache=False,
+                use_cache=True,
             )
-        
-        # Decode response
-        input_length = inputs['input_ids'].shape[1]
-        new_tokens = outputs[0][input_length:]
-        response = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
-        
-        # Clean up response
-        response = response.strip()
+
+        input_length = inputs["input_ids"].shape[1]
+        response = self.tokenizer.decode(
+            outputs[0][input_length:], skip_special_tokens=True
+        ).strip()
         if response.endswith("<|end|>"):
             response = response[:-7].strip()
-        
-        return response if response else "I'm not sure how to answer that question."
-    
-    def run_training(self):
-        """Run the complete training pipeline"""
-        print("💰 Financial AI Assistant Training")
-        print("=" * 50)
-        
-        # 1. Setup model
-        self.setup_model()
-        
-        # 2. Load training data
-        training_texts = self.load_training_data()
-        
-        # 3. Prepare dataset
-        training_dataset = self.prepare_training_dataset(training_texts)
-        
-        # 4. Train model
-        self.train_model(training_dataset)
-        
-        # 5. Test trained model
-        self.test_model()
-        
-        print("\n🎉 Training pipeline completed successfully!")
-        print("📁 Model saved and ready for use with the chat interface")
 
-def main():
-    """Main entry point"""
-    import sys
-    
-    # Allow custom dataset path
-    dataset_path = "finance_dataset_final.json"
-    if len(sys.argv) > 1:
-        dataset_path = sys.argv[1]
-    
+        return response or "Désolé, je n'ai pas pu générer une réponse."
+
+    def run_training(self) -> None:
+        """Lance le pipeline complet : setup → chargement → entraînement → test."""
+        print("Pipeline d'entraînement — Assistant Financier TechCorp")
+        print("=" * 60)
+        self.setup_model()
+        training_texts = self.load_training_data()
+        training_dataset = self.prepare_training_dataset(training_texts)
+        self.train_model(training_dataset)
+        self.test_model()
+        print("\nPipeline terminé.")
+
+
+def main() -> None:
+    """Point d'entrée principal."""
+    dataset_path = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_DATASET_PATH
     trainer = FinanceModelTrainer(dataset_path=dataset_path)
     trainer.run_training()
+
 
 if __name__ == "__main__":
     main()

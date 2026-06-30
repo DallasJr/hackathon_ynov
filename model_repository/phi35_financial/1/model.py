@@ -1,38 +1,40 @@
-# Copyright 2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions
-# are met:
-#  * Redistributions of source code must retain the above copyright
-#    notice, this list of conditions and the following disclaimer.
-#  * Redistributions in binary form must reproduce the above copyright
-#    notice, this list of conditions and the following disclaimer in the
-#    documentation and/or other materials provided with the distribution.
-#  * Neither the name of NVIDIA CORPORATION nor the names of its
-#    contributors may be used to endorse or promote products derived
-#    from this software without specific prior written permission.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY
-# EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
-# PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
-# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-# PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-# PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
-# OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+import json
 import os
 
-os.environ["TRANSFORMERS_CACHE"] = "/opt/tritonserver/model_repository/phi35_financial/hf-cache"
-
-import json
+os.environ.setdefault(
+    "TRANSFORMERS_CACHE",
+    "/opt/tritonserver/model_repository/phi35_financial/hf-cache",
+)
+os.environ.setdefault("HF_HOME", os.environ["TRANSFORMERS_CACHE"])
 
 import numpy as np
 import torch
-import transformers
 import triton_python_backend_utils as pb_utils
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+FINANCIAL_SYSTEM_PROMPT = (
+    "You are a financial assistant specialized in helping financial analysts at "
+    "TechCorp Industries. You provide accurate and helpful information about "
+    "finance, investments, budgeting, trading, and economic concepts."
+)
+
+LORA_BASE_MODEL = "microsoft/Phi-3-mini-4k-instruct"
+
+
+def _param_string(model_params, key, default=""):
+    entry = model_params.get(key, {})
+    if isinstance(entry, dict):
+        return entry.get("string_value", default)
+    return default
+
+
+def _param_bool(model_params, key, default=False):
+    raw = _param_string(model_params, key, str(default).lower())
+    return raw.lower() in ("1", "true", "yes", "on")
+
+
+def _env_or_param(env_key, model_params, param_key, default=""):
+    return os.environ.get(env_key) or _param_string(model_params, param_key, default)
 
 
 class TritonPythonModel:
@@ -40,70 +42,169 @@ class TritonPythonModel:
         self.logger = pb_utils.Logger
         self.model_config = json.loads(args["model_config"])
         self.model_params = self.model_config.get("parameters", {})
-        default_hf_model = "microsoft/Phi-3.5-mini-instruct"
-        default_max_gen_length = "512"
-        hf_model = self.model_params.get("huggingface_model", {}).get(
-            "string_value", default_hf_model
-        )
-        # Token optionnel — uniquement nécessaire pour les modèles privés
-        private_repo_token = os.environ.get("PRIVATE_REPO_TOKEN", "") or None
 
-        # Check for user-specified max length in model config parameters
-        self.max_output_length = int(
-            self.model_params.get("max_output_length", {}).get(
-                "string_value", default_max_gen_length
+        hf_model = _env_or_param(
+            "HF_MODEL",
+            self.model_params,
+            "huggingface_model",
+            "microsoft/Phi-3.5-mini-instruct",
+        )
+        use_lora = _env_or_param(
+            "USE_LORA", self.model_params, "use_lora", "false"
+        ).lower() == "true"
+        lora_path = _env_or_param(
+            "LORA_ADAPTER_PATH",
+            self.model_params,
+            "lora_adapter_path",
+            "/models/phi3_financial",
+        )
+        max_new_tokens = _env_or_param(
+            "MAX_NEW_TOKENS",
+            self.model_params,
+            "max_new_tokens",
+            _param_string(self.model_params, "max_output_length", "384"),
+        )
+        self.max_new_tokens = int(max_new_tokens)
+        self.temperature = float(
+            _env_or_param("TEMPERATURE", self.model_params, "temperature", "0.35")
+        )
+        self.top_p = float(_env_or_param("TOP_P", self.model_params, "top_p", "0.9"))
+        self.repetition_penalty = float(
+            _env_or_param(
+                "REPETITION_PENALTY",
+                self.model_params,
+                "repetition_penalty",
+                "1.08",
             )
         )
-
-        self.logger.log_info(f"Max output length: {self.max_output_length}")
-        self.logger.log_info(f"Loading HuggingFace model: {hf_model}...")
-        # Assume tokenizer available for same model
-        self.tokenizer = transformers.AutoTokenizer.from_pretrained(
-            hf_model, token=private_repo_token
+        self.do_sample = _param_bool(self.model_params, "do_sample", True)
+        if os.environ.get("DO_SAMPLE") is not None:
+            self.do_sample = os.environ["DO_SAMPLE"].lower() in ("1", "true", "yes")
+        private_repo_token = (
+            os.environ.get("PRIVATE_REPO_TOKEN")
+            or os.environ.get("HF_TOKEN")
+            or None
         )
 
-        self.pipeline = transformers.pipeline(
-            "text-generation",
-            model=hf_model,
-            torch_dtype=torch.float16,
-            tokenizer=self.tokenizer,
-            device_map="auto",
+        self.use_cuda = torch.cuda.is_available()
+        dtype = torch.float16 if self.use_cuda else torch.float32
+
+        if use_lora:
+            hf_model = LORA_BASE_MODEL
+            self.logger.log_info(
+                f"LoRA enabled: base={hf_model}, adapter={lora_path} "
+                "(Phi-3-mini LoRA is incompatible with Phi-3.5 base)"
+            )
+        else:
+            self.logger.log_info(f"Loading HuggingFace model: {hf_model}")
+
+        self.logger.log_info(
+            f"inference: max_new_tokens={self.max_new_tokens}, "
+            f"temperature={self.temperature}, top_p={self.top_p}, "
+            f"repetition_penalty={self.repetition_penalty}, "
+            f"do_sample={self.do_sample}, cuda={self.use_cuda}"
+        )
+
+        self.tokenizer = AutoTokenizer.from_pretrained(
+            hf_model,
             token=private_repo_token,
+            trust_remote_code=True,
+        )
+        if self.tokenizer.pad_token is None:
+            self.tokenizer.pad_token = self.tokenizer.eos_token
+
+        model_kwargs = {
+            "torch_dtype": dtype,
+            "token": private_repo_token,
+            "trust_remote_code": True,
+            "low_cpu_mem_usage": True,
+        }
+        if self.use_cuda:
+            model_kwargs["device_map"] = "auto"
+        else:
+            model_kwargs["attn_implementation"] = "eager"
+
+        base_model = AutoModelForCausalLM.from_pretrained(hf_model, **model_kwargs)
+
+        if use_lora:
+            from peft import PeftModel
+
+            self.model = PeftModel.from_pretrained(base_model, lora_path)
+        else:
+            self.model = base_model
+
+        self.model.eval()
+        if self.use_cuda:
+            self.device = next(self.model.parameters()).device
+        else:
+            self.model = self.model.to("cpu")
+            self.device = torch.device("cpu")
+
+    def _format_prompt(self, user_text: str) -> str:
+        """
+        Formate le prompt utilisateur avec le contexte système financier.
+
+        Les balises Phi-3 (<|system|>, <|user|>, etc.) sont supprimées du texte
+        utilisateur pour éviter toute injection de prompt.
+        """
+        import re
+        # Supprimer les balises spéciales Phi-3 injectées par l'utilisateur
+        clean = re.sub(r"<\|[^|>]+\|>", "", user_text).strip()
+        return (
+            f"<|system|>\n{FINANCIAL_SYSTEM_PROMPT}<|end|>\n"
+            f"<|user|>\n{clean}<|end|>\n"
+            f"<|assistant|>\n"
         )
 
     def execute(self, requests):
         responses = []
         for request in requests:
-            # Assume input named "prompt", specified in autocomplete above
             input_tensor = pb_utils.get_input_tensor_by_name(request, "text_input")
             prompt = input_tensor.as_numpy()[0].decode("utf-8")
-
-            response = self.generate(prompt)
-            responses.append(response)
-
+            responses.append(self.generate(prompt))
         return responses
 
     def generate(self, prompt):
-        sequences = self.pipeline(
-            prompt,
-            do_sample=True,
-            top_k=10,
-            num_return_sequences=1,
-            eos_token_id=self.tokenizer.eos_token_id,
-            max_length=self.max_output_length,
+        formatted = self._format_prompt(prompt)
+        inputs = self.tokenizer(
+            formatted,
+            return_tensors="pt",
+            truncation=True,
+            max_length=2048,
         )
+        if self.use_cuda:
+            inputs = {k: v.to(self.device) for k, v in inputs.items()}
 
-        output_tensors = []
-        texts = []
-        for i, seq in enumerate(sequences):
-            text = seq["generated_text"]
-            self.logger.log_info(f"Sequence {i+1}: {text}")
-            texts.append(text)
+        input_length = inputs["input_ids"].shape[1]
 
-        tensor = pb_utils.Tensor("text_output", np.array(texts, dtype=np.object_))
-        output_tensors.append(tensor)
-        response = pb_utils.InferenceResponse(output_tensors=output_tensors)
-        return response
+        with torch.no_grad():
+            gen_kwargs = {
+                "max_new_tokens": self.max_new_tokens,
+                "repetition_penalty": self.repetition_penalty,
+                "pad_token_id": self.tokenizer.eos_token_id,
+                "eos_token_id": self.tokenizer.eos_token_id,
+                "use_cache": True,
+            }
+            if self.do_sample:
+                gen_kwargs.update(
+                    temperature=self.temperature,
+                    do_sample=True,
+                    top_p=self.top_p,
+                )
+            else:
+                gen_kwargs["do_sample"] = False
+
+            outputs = self.model.generate(**inputs, **gen_kwargs)
+
+        new_tokens = outputs[0][input_length:]
+        text = self.tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
+        if text.endswith("<|end|>"):
+            text = text[:-7].strip()
+
+        self.logger.log_info(f"Generated response length: {len(text)} chars")
+
+        tensor = pb_utils.Tensor("text_output", np.array([text], dtype=np.object_))
+        return pb_utils.InferenceResponse(output_tensors=[tensor])
 
     def finalize(self):
-        print("Cleaning up...")
+        self.logger.log_info("phi35_financial model finalized")

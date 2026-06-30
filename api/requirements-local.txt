@@ -1,0 +1,8 @@
+# Dépendances pour LOCAL_INFERENCE=true (sans Docker/Triton)
+-r requirements.txt
+torch>=2.1.0
+transformers>=4.40.0
+accelerate>=0.27.0
+# Requis uniquement si USE_LORA=true
+peft>=0.10.0
+safetensors>=0.4.0

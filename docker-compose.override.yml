@@ -1,0 +1,33 @@
+services:
+  triton:
+    deploy:
+      resources:
+        reservations:
+          devices: !reset []
+    runtime: runc
+    environment:
+      NVIDIA_VISIBLE_DEVICES: void
+
+  api:
+    # Relax Triton dependency: start even if Triton is unhealthy/downloading
+    depends_on:
+      triton:
+        condition: service_started
+    environment:
+      # Last-resort fallback only when Triton/Ollama/Local are all unavailable
+      DEMO_MODE: ${DEMO_MODE:-false}
+      # Ollama service: fast quantized inference on CPU (preferred over Triton CPU)
+      OLLAMA_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-phi3.5}
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: techcorp-ollama
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    restart: unless-stopped
+
+volumes:
+  ollama-data:

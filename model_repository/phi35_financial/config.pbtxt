@@ -1,21 +1,54 @@
-# Triton backend to use
+name: "phi35_financial"
 backend: "python"
+max_batch_size: 4
 
-# Hugging face model path. Parameters must follow this
-# key/value structure
+dynamic_batching {
+  preferred_batch_size: [ 1, 2, 4 ]
+  # Délai max avant d'envoyer un batch partiel (50ms — compromis latence/débit)
+  max_queue_delay_microseconds: 50000
+}
+
+# Groupe d'instances : GPU si disponible, sinon CPU (fallback automatique)
+instance_group [
+  {
+    count: 1
+    kind: KIND_AUTO
+  }
+]
+
 parameters: {
-  key: "huggingface_model",
+  key: "huggingface_model"
   value: {string_value: "microsoft/Phi-3.5-mini-instruct"}
 }
-# The maximum number of tokens to generate in response
-# to our input
 parameters: {
-  key: "max_output_length",
-  value: {string_value: "512"}
+  key: "max_new_tokens"
+  value: {string_value: "384"}
+}
+parameters: {
+  key: "temperature"
+  value: {string_value: "0.35"}
+}
+parameters: {
+  key: "top_p"
+  value: {string_value: "0.9"}
+}
+parameters: {
+  key: "repetition_penalty"
+  value: {string_value: "1.08"}
+}
+parameters: {
+  key: "do_sample"
+  value: {string_value: "true"}
+}
+parameters: {
+  key: "use_lora"
+  value: {string_value: "false"}
+}
+parameters: {
+  key: "lora_adapter_path"
+  value: {string_value: "/models/phi3_financial"}
 }
 
-# Triton should expect as input a single string of set
-# length named 'text_input'
 input [
   {
     name: "text_input"
@@ -24,8 +57,6 @@ input [
   }
 ]
 
-# Triton should expect to respond with a single string
-# output of variable length named 'text_output'
 output [
   {
     name: "text_output"
