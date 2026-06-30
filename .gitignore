@@ -1,7 +1,8 @@
 # Modèles et données générées
 datasets/dataset_v0.json
 models/phi3_medical/
-medical_dataset/processed/medical_dataset_clean.json
+medical_dataset/processed/*.json
+!medical_dataset/processed/medical_dataset_clean_sample.json
 
 # Secrets et variables d'environnement — ne JAMAIS committer
 .env
@@ -39,6 +40,10 @@ htmlcov/
 .vscode/
 Thumbs.db
 *.log
+
+# PIDs enregistrés par start.ps1 / stop.ps1
+.pids.json
+.pids/
 
 # Clés et certificats
 *.pem

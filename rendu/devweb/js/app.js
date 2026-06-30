@@ -229,27 +229,76 @@ function setConnectionStatus(mode, text) {
   els.statusText.textContent = text;
 }
 
+/** Backend actif : /status est la source de vérité, /health en secours. */
+function resolveActiveBackend(status, health) {
+  return (
+    status?.active_backend ||
+    status?.inference_backend ||
+    health?.active_backend ||
+    "none"
+  );
+}
+
+function connectionLabelForBackend(backend, status, health) {
+  switch (backend) {
+    case "triton":
+      return health?.triton_ready
+        ? { mode: "ok", text: "Connecté (Triton)" }
+        : { mode: "degraded", text: "Triton indisponible" };
+    case "ollama":
+      return { mode: "ok", text: "IA connectée (Ollama)" };
+    case "local":
+      return { mode: "ok", text: "IA connectée (local)" };
+    case "demo":
+      return { mode: "degraded", text: "Mode démo" };
+    default:
+      if (status?.inference_status === "ready" && status?.ollama_url) {
+        return { mode: "ok", text: "Ollama connecté" };
+      }
+      if (status?.inference_status === "ready") {
+        return { mode: "ok", text: "Connecté" };
+      }
+      return { mode: "error", text: "IA indisponible" };
+  }
+}
+
+function applyConnectionBadge(status, health) {
+  const backend = resolveActiveBackend(status, health);
+  const { mode, text } = connectionLabelForBackend(backend, status, health);
+  setConnectionStatus(mode, text);
+  return backend;
+}
+
 async function checkHealth() {
   setConnectionStatus("loading", "Vérification…");
+  const apiUrl = getApiBaseUrl();
+
+  let status;
   try {
-    const [health, status] = await Promise.all([fetchHealth(), fetchStatus()]);
-    const apiUrl = getApiBaseUrl();
-
-    if (health.status === "ok" && health.triton_ready) {
-      setConnectionStatus("ok", "Connecté");
-    } else if (health.api === "ok") {
-      setConnectionStatus("degraded", "Triton indisponible");
-    } else {
-      setConnectionStatus("error", "Dégradé");
-    }
-
-    els.modelInfo.textContent = `${status.default_model} · API ${status.version}`;
-    console.info(
-      `[TechCorp] API ${apiUrl} · streaming=${supportsStreaming()} · Triton ready=${health.triton_ready}`
-    );
+    status = await fetchStatus();
   } catch {
     setConnectionStatus("error", "Déconnecté");
-    els.modelInfo.textContent = `API : ${getApiBaseUrl()}`;
+    els.modelInfo.textContent = `API : ${apiUrl}`;
+    return;
+  }
+
+  let backend = applyConnectionBadge(status, null);
+  els.modelInfo.textContent = `${status.default_model} · API ${status.version}`;
+
+  try {
+    const health = await fetchHealth();
+    if (health.api === "ok") {
+      backend = applyConnectionBadge(status, health);
+    } else {
+      setConnectionStatus("error", "Déconnecté");
+    }
+    console.info(
+      `[TechCorp] API ${apiUrl} · backend=${backend} · streaming=${supportsStreaming()}`
+    );
+  } catch {
+    console.info(
+      `[TechCorp] API ${apiUrl} · backend=${backend} (status only) · streaming=${supportsStreaming()}`
+    );
   }
 }
 

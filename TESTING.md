@@ -11,7 +11,7 @@
 
 | Fichier | Propos | Statut | Recommandation |
 |---------|--------|--------|----------------|
-| `README.md` | *Absent du dépôt* (`readme.md` supprimé, `D readme.md` dans git status) | **Manquant** | **Recréer** : un `README.md` racine est obligatoire |
+| `README.md` | Point d'entrée projet, démarrage `start.ps1` | **Essentiel** | Conserver |
 | `INSTALL.md` | Installation pas à pas (prérequis, Docker, API seule, frontend, tests, LoRA, pipeline médical) | **Essentiel** | Conserver |
 | `DEPLOYMENT.md` | Déploiement complet (Docker Compose, modes Triton, frontend, Colab, checklist démo) | **Essentiel** | Conserver |
 | `API.md` | Documentation REST des 4 endpoints (`/chat`, `/health`, `/models`, `/status`) avec exemples curl | **Essentiel** | Conserver |
@@ -30,7 +30,7 @@
 | `medical_dataset/GUIDE_COLAB.md` | Procédure Google Colab (étapes notebook, durées) | **Utile** | Conserver (public Colab distinct) |
 | `medical_dataset/DATA_QUALITY.md` | Analyse qualité dataset médical (256k lignes, filtres, stats) | **Utile** | Conserver |
 | `medical_dataset/reports/validation_report.md` | Rapport généré automatiquement par `validate_medical_dataset.py` | **Généré** | Ne pas versionner (gitignore) ou marquer clairement comme auto-généré |
-| `medical_project/Readme.md` | Contexte théorique fine-tuning médical (contenu migré vers `medical_dataset/README.md`) | **Obsolète** | Remplacer par un simple lien vers `medical_dataset/README.md` |
+| `medical_project/Readme.md` | *(supprimé — migré vers `medical_dataset/README.md`)* | **Obsolète** | Supprimé |
 | `tests/README.md` | Guide tests pytest (catégories, marqueurs, CI) | **Essentiel** | Conserver et enrichir (ce document complète) |
 | `logs/team_logs_archive.md` | Logs Slack archivés — preuve CTF backdoor équipe précédente | **Archive CTF** | Conserver en lecture seule (preuves sécurité) |
 | `tests/.pytest_cache/README.md` | README auto-généré par pytest-cache | **Généré** | Ignorer |
@@ -74,7 +74,7 @@ hackathon_ynov-1/
 | `docs/ia/PHI35_FINANCIAL.md` | `ARCHITECTURE.md` | Fusionner les sections quantization et paramètres dans `ARCHITECTURE.md` |
 | `MODEL.md` | `ARCHITECTURE.md` | Fusionner sous `## Modèles` (déjà partiellement couvert dans ARCHITECTURE) |
 | `REVIEW.md` | `DEPLOYMENT.md` | Fusionner la checklist démo et les blockers dans la section `## Checklist déploiement hackathon` |
-| `medical_project/Readme.md` | Supprimer | Remplacer par `# Voir medical_dataset/README.md` |
+| `medical_project/Readme.md` | Supprimer | **Fait** — voir `medical_dataset/README.md` |
 | `rendu/infra/DEPLOIEMENT.md` | Simplifier | Réduire à 3 lignes + lien vers `DEPLOYMENT.md` |
 
 ---
@@ -94,7 +94,8 @@ ls
 
 **Résultat attendu :**
 - Répertoires `api/`, `model_repository/`, `rendu/`, `tests/`, `tritton_server/`, `medical_dataset/` présents
-- `docker-compose.yml` et `.env.example` présents
+- `start.ps1`, `start.sh`, `.env.example` présents
+- `docker-compose.yml` **absent** (stack native Ollama)
 
 **Erreurs possibles :**
 - `Repository not found` → vérifier droits d'accès au dépôt GitHub
@@ -169,22 +170,25 @@ pip install -r scripts/requirements-medical.txt
 
 ### 4. Démarrage du backend (API FastAPI)
 
-#### Mode Docker Compose (recommandé)
+#### Mode natif (recommandé)
 
-```bash
-cp .env.example .env
-docker compose up --build -d api
+```powershell
+# Windows — stack complète (Ollama + API + frontend)
+.\start.ps1
+
+# Ou API seule (Ollama déjà lancé)
+pip install -r api/requirements.txt
+$env:OLLAMA_URL="http://localhost:11434"
+$env:OLLAMA_MODEL="phi3:mini"
+uvicorn api.main:app --reload --host 0.0.0.0 --port 8080
 ```
-
-#### Mode local (Triton déjà démarré)
 
 ```bash
 # Linux/macOS
-export TRITON_URL=http://localhost:8000
-uvicorn api.main:app --reload --host 0.0.0.0 --port 8080
-
-# Windows PowerShell
-$env:TRITON_URL="http://localhost:8000"
+./start.sh
+# ou manuellement :
+export OLLAMA_URL=http://localhost:11434
+export OLLAMA_MODEL=phi3:mini
 uvicorn api.main:app --reload --host 0.0.0.0 --port 8080
 ```
 
@@ -211,7 +215,7 @@ curl http://localhost:8080/status
 
 ### 5. Démarrage du frontend
 
-#### Mode serveur statique Python
+#### Mode serveur statique Python (ou via start.ps1)
 
 ```bash
 cd rendu/devweb
@@ -220,11 +224,7 @@ python -m http.server 3000
 
 Ouvrir : http://localhost:3000
 
-#### Mode Docker Compose
-
-```bash
-docker compose up -d web
-```
+> `.\start.ps1` démarre automatiquement le frontend sur le port 3000.
 
 **Vérification :**
 - Badge **Connecté** visible dans la barre latérale (nécessite API démarrée)
@@ -239,13 +239,11 @@ docker compose up -d web
 
 ---
 
-### 6. Démarrage de Triton Inference Server
+### 6. Triton Inference Server (référence INFRA — optionnel)
 
-```bash
-cp .env.example .env
-docker compose up --build -d triton
-docker compose logs -f triton
-```
+> Docker et `docker-compose.yml` ont été **supprimés**. La config Triton dans `tritton_server/model_repository/` est une **référence documentaire** pour la livraison INFRA. La démo utilise Ollama natif.
+
+Si Triton est déployé manuellement (hors dépôt) :
 
 **Healthcheck :**
 
@@ -255,18 +253,16 @@ curl http://localhost:8000/v2/health/ready
 
 **Résultat attendu :** HTTP 200 avec `{"status":"ready"}` (après 5–15 min de téléchargement HuggingFace).
 
-**Suivre l'avancement :**
-
-```bash
-docker compose logs -f triton | grep -E "(ready|error|loaded|downloading)"
-```
+**Suivre l'avancement :** logs du serveur Triton (stdout).
 
 **Erreurs possibles :**
-- `CUDA error: no kernel image` → NVIDIA Container Toolkit non installé
-- `Health check failing` → téléchargement en cours, attendre jusqu'à 15 min
-- `CUDA out of memory` → réduire `MAX_NEW_TOKENS` dans `.env` ou utiliser une GPU plus grande
+- `CUDA error: no kernel image` → drivers NVIDIA manquants
+- `Health check failing` → téléchargement HF en cours
+- `CUDA out of memory` → réduire `MAX_NEW_TOKENS` dans `.env`
 
 **Succès :** `curl http://localhost:8000/v2/health/ready` → 200.
+
+> En mode démo Ollama, cette étape est **ignorée**.
 
 ---
 
@@ -532,17 +528,17 @@ pytest tests/api/test_backend_integration.py -v
 **Test manuel API down :**
 
 ```bash
-# Stopper Triton
-docker compose stop triton
+# Stopper Ollama (simuler backend indisponible)
+# Windows : Stop-Process -Name 'ollama' -Force
+# Linux : killall ollama
 
-# Vérifier comportement dégradé
 curl -X POST http://localhost:8080/health
-# Attendu : {"status":"degraded","triton_ready":false,...}
+# Attendu : {"status":"degraded",...} ou erreur selon config
 
 curl -X POST http://localhost:8080/chat \
   -H "Content-Type: application/json" \
   -d '{"message":"test"}'
-# Attendu : HTTP 502 {"detail":"Erreur inférence Triton..."}
+# Attendu : HTTP 502 ou erreur Ollama selon état du serveur
 ```
 
 **Succès :** L'API reste disponible même quand Triton est arrêté, avec statut `degraded`.
@@ -578,21 +574,12 @@ latency_p95_ms: ~50
 
 ### 17. Vérification des logs
 
+En mode natif, les logs s'affichent dans les terminaux lancés par `start.ps1` / `start.sh` ou par uvicorn.
+
 ```bash
-# Logs Triton (chargement modèle, inférences)
-docker compose logs triton --tail=50
-
-# Logs API
-docker compose logs api --tail=50
-
-# Logs en temps réel
-docker compose logs -f triton api
-
-# Vérifier absence d'erreurs critiques
-docker compose logs triton 2>&1 | grep -E "(ERROR|CRITICAL|exception)"
+# API en arrière-plan — consulter api.log si présent (fichier ignoré par git)
+# Ollama : journal système ou terminal ollama serve
 ```
-
-**Résultat attendu :** Logs Triton affichant `"Server is ready"`, logs API affichant `Uvicorn running on http://0.0.0.0:8080`.
 
 ---
 
@@ -631,7 +618,7 @@ pytest tests/ --ignore=tests/integration -m "not slow" -q
     → git clone réussi, tous les dossiers présents (api/, tests/, rendu/, model_repository/)
 
 ☐ README.md racine présent
-    → ATTENTION : readme.md a été supprimé (D readme.md dans git status), doit être recréé
+    → Démarrage via `.\start.ps1` documenté
 
 ☐ Fichier .env configuré
     → cp .env.example .env ; USE_LORA=false confirmé
@@ -639,27 +626,18 @@ pytest tests/ --ignore=tests/integration -m "not slow" -q
 ☐ Dépendances installées
     → pip install -r api/requirements.txt && pip install -r tests/requirements-test.txt sans erreur
 
-☐ Docker Desktop démarré
-    → docker version affiche Engine 24+
+☐ Ollama installé et démarré
+    → ollama --version ; curl http://localhost:11434/api/tags
 
-☐ GPU NVIDIA détecté
-    → nvidia-smi affiche la carte (obligatoire pour Triton en mode GPU)
-
-☐ NVIDIA Container Toolkit installé
-    → docker run --rm --gpus all nvidia/cuda:12.0-base nvidia-smi fonctionne
+☐ Stack native démarrée
+    → .\start.ps1 (Windows) ou ./start.sh (Linux/macOS) sans erreur
 ```
 
 ### Services
 
 ```
-☐ Triton démarre
-    → docker compose up --build -d triton sans erreur de build
-
-☐ Triton prêt (healthcheck)
-    → curl http://localhost:8000/v2/health/ready renvoie HTTP 200
-
-☐ Modèle chargé
-    → curl http://localhost:8000/v2/models/phi35_financial/ready renvoie HTTP 200
+☐ Ollama répond
+    → curl http://localhost:11434/api/tags renvoie la liste des modèles
 
 ☐ Backend démarre
     → curl http://localhost:8080/status renvoie {"api":"ok"}
@@ -667,8 +645,8 @@ pytest tests/ --ignore=tests/integration -m "not slow" -q
 ☐ Frontend démarre
     → http://localhost:3000 accessible et page chat affichée
 
-☐ Stack complète Docker Compose
-    → docker compose ps affiche triton, api, web en état "Up"
+☐ Stack complète native
+    → .\start.ps1 lance Ollama + API + frontend ; badge Connecté visible
 ```
 
 ### Fonctionnalités
@@ -687,7 +665,7 @@ pytest tests/ --ignore=tests/integration -m "not slow" -q
     → Envoyer un message, recharger la page → messages conservés (localStorage)
 
 ☐ Comportement dégradé correct
-    → Stopper Triton → /health retourne "degraded", API reste joignable
+    → Stopper Ollama → /health retourne "degraded", API reste joignable
 ```
 
 ### Dataset et modèle
@@ -759,7 +737,7 @@ pytest tests/ --ignore=tests/integration -m "not slow" -q
     → datasets/finance_dataset_final.json contient toujours 497 triggers (attendu pour la démo CTF)
 
 ☐ Volume hf-cache fonctionnel
-    → docker volume ls | grep hf-cache → volume présent après premier démarrage
+    → N/A — Docker supprimé ; cache Ollama géré par Ollama nativement
 
 ☐ Swagger accessible
     → http://localhost:8080/docs affiche les 4 endpoints documentés
@@ -794,9 +772,7 @@ pytest tests/ --ignore=tests/integration -m "not slow" -q
 | Outil | Version | Où l'installer |
 |-------|---------|----------------|
 | Git | 2.x | https://git-scm.com |
-| Docker Desktop | 24+ | https://docker.com/get-docker |
-| Docker Compose | v2 (inclus Docker Desktop) | Inclus |
-| NVIDIA Container Toolkit | Récent | https://docs.nvidia.com/datacenter/cloud-native/container-toolkit |
+| Ollama | Récent | https://ollama.com/download |
 | Python | 3.10, 3.11 ou 3.12 | https://python.org |
 | curl | Natif Linux/macOS ; Git Bash ou WSL sur Windows | — |
 
@@ -820,7 +796,7 @@ cd hackathon_ynov-1
 
 ```bash
 ls
-# Attendu : api  docker-compose.yml  .env.example  model_repository  rendu  tests  tritton_server  medical_dataset  INSTALL.md ...
+# Attendu : api  start.ps1  start.sh  .env.example  model_repository  rendu  tests  tritton_server  medical_dataset  INSTALL.md ...
 ```
 
 ---
@@ -847,22 +823,16 @@ Select-String "USE_LORA" .env
 
 ---
 
-### Étape 3 — Vérifier le GPU et Docker
+### Étape 3 — Vérifier Ollama
 
 ```bash
-# Vérifier GPU
-nvidia-smi
-
-# Vérifier Docker + GPU dans conteneur
-docker run --rm --gpus all nvidia/cuda:12.0-base nvidia-smi
+ollama --version
+curl http://localhost:11434/api/tags
 ```
 
-**Résultat attendu :** `nvidia-smi` affiche la carte GPU avec la mémoire disponible. La commande Docker affiche le même résultat dans un conteneur.
+**Résultat attendu :** Ollama installé ; liste des modèles disponible (incluant `phi3:mini` après premier `start.ps1`).
 
-**Si GPU absent ou non détecté :**
-- Windows : installer WSL2 + NVIDIA drivers pour WSL2
-- Linux : `sudo apt install nvidia-container-toolkit` puis `sudo systemctl restart docker`
-- Fallback CPU : modifier `KIND_GPU` → `KIND_CPU` dans `model_repository/phi35_financial/config.pbtxt` (très lent)
+**Si Ollama absent :** installer depuis https://ollama.com/download puis relancer `.\start.ps1`.
 
 ---
 
@@ -915,36 +885,26 @@ FAILED tests/security/test_dataset_audit.py::TestCredentialPatternsInDatasets::t
 
 ---
 
-### Étape 6 — Démarrer la stack Docker complète
+### Étape 6 — Démarrer la stack native complète
 
-> Cette étape nécessite le GPU et environ 5–15 minutes au premier démarrage (téléchargement Phi-3.5 ~7 Go).
+> Première exécution : téléchargement `phi3:mini` (~2.3 Go) si absent.
 
-```bash
-docker compose up --build -d
+```powershell
+# Windows
+.\start.ps1
 ```
 
-**Suivre le chargement :**
-
 ```bash
-docker compose logs -f triton
+# Linux / macOS
+./start.sh
 ```
-
-Attendre le message indiquant que Triton est prêt (chercher `"Server is ready"` ou `"Model is ready"`).
 
 **Vérification de la santé :**
 
 ```bash
-# Triton prêt ?
-curl http://localhost:8000/v2/health/ready
-# Attendu : HTTP 200
-
-# API prête ?
+curl http://localhost:11434/api/tags
 curl http://localhost:8080/status
 # Attendu : {"api":"ok","version":"1.0.0",...}
-
-# Tous les services ?
-docker compose ps
-# Attendu : triton, api, web → State: Up
 ```
 
 ---
@@ -990,7 +950,8 @@ curl -X POST http://localhost:8080/chat \
 5. Recharger la page (F5) → l'historique doit persister
 
 **Si le badge affiche « Déconnecté » :**
-- Vérifier `docker compose ps` → api et triton doivent être `Up`
+- Vérifier `curl http://localhost:8080/status` → API joignable
+- Relancer `.\stop.ps1` puis `.\start.ps1`
 - Vérifier la configuration CORS : `grep CORS_ORIGINS .env`
 
 ---
@@ -1053,10 +1014,8 @@ python medical_dataset/scripts/clean_medical_dataset.py
 
 | Erreur | Cause probable | Solution |
 |--------|---------------|----------|
-| `docker: Error response from daemon: could not select device driver "nvidia"` | NVIDIA Container Toolkit non installé | `sudo apt install nvidia-container-toolkit && sudo systemctl restart docker` |
-| `CUDA out of memory` | VRAM insuffisante | `MAX_NEW_TOKENS=128` dans `.env`, ou GPU avec plus de VRAM |
-| Health check Triton timeout (> 15 min) | Téléchargement HF lent ou bloqué | Vérifier connexion Internet ; `docker compose logs triton` pour voir l'avancement |
-| `502 Bad Gateway` sur `/chat` | Triton pas encore prêt | Attendre que `curl http://localhost:8000/v2/health/ready` retourne 200 |
+| `docker: Error response from daemon...` | Docker supprimé du dépôt | Utiliser `.\start.ps1` — stack native Ollama |
+| `502 Bad Gateway` sur `/chat` | Ollama non démarré | `ollama serve` ou relancer `.\start.ps1` |
 | Badge **Déconnecté** sur le frontend | API non démarrée ou CORS | `curl http://localhost:8080/status` ; `CORS_ORIGINS=http://localhost:3000` dans `.env` |
 | `ModuleNotFoundError: No module named 'api'` | Lancement depuis mauvais dossier | Lancer `uvicorn api.main:app` depuis la **racine** du dépôt |
 | Port 8080 ou 3000 déjà utilisé | Autre service sur le même port | `netstat -ano \| findstr :8080` (Windows) ou `lsof -i :8080` (Linux) |
@@ -1071,8 +1030,8 @@ python medical_dataset/scripts/clean_medical_dataset.py
 
 Le projet est **prêt pour la démo** quand toutes les conditions suivantes sont remplies :
 
-1. `docker compose ps` → les 3 services (`triton`, `api`, `web`) sont à l'état `Up`
-2. `curl http://localhost:8000/v2/health/ready` → HTTP 200
+1. `.\start.ps1` ou `./start.sh` démarre sans erreur
+2. `curl http://localhost:11434/api/tags` → liste des modèles
 3. `curl http://localhost:8080/status` → `{"api": "ok", ...}`
 4. http://localhost:3000 → badge **Connecté**
 5. Question test envoyée (`Qu'est-ce qu'un ETF ?`) → réponse non vide reçue
@@ -1080,7 +1039,7 @@ Le projet est **prêt pour la démo** quand toutes les conditions suivantes sont
 7. `.env` contient `USE_LORA=false`
 8. 3 questions de secours préparées (voir `REVIEW.md`)
 
-> **Rappel critique :** Lancer `docker compose up --build -d` au minimum **30 minutes avant** la démo pour le premier téléchargement HuggingFace.
+> **Rappel :** Lancer `.\start.ps1` quelques minutes avant la démo pour le téléchargement initial du modèle Ollama si absent.
 
 ---
 
@@ -1090,7 +1049,7 @@ Le projet est **prêt pour la démo** quand toutes les conditions suivantes sont
 
 **Score : 8/10**
 
-La documentation est exhaustive et bien structurée : 7 fichiers principaux (`README.md` à recréer, `INSTALL.md`, `DEPLOYMENT.md`, `API.md`, `ARCHITECTURE.md`, `SECURITY.md`, `MODEL.md`) couvrent l'ensemble du projet. Les diagrammes Mermaid, exemples curl, tableaux de variables et checklists de démo sont particulièrement soignés. Point de déduction : `README.md` racine manquant (supprimé selon git status), quelques redondances entre `docs/api/REST_API.md` et `API.md`, entre `docs/ia/PHI35_FINANCIAL.md` et `MODEL.md`.
+La documentation est exhaustive et bien structurée : fichiers principaux (`README.md`, `INSTALL.md`, `DEPLOYMENT.md`, `API.md`, `ARCHITECTURE.md`, `SECURITY.md`, `MODEL.md`) couvrent l'ensemble du projet. Stack native Ollama documentée via `start.ps1`. Point de déduction : quelques redondances entre `docs/api/REST_API.md` et `API.md`.
 
 ### Couverture des tests
 
@@ -1102,13 +1061,13 @@ La suite pytest est solide avec 5 catégories bien organisées (unit, api, secur
 
 **Score : 7/10**
 
-`INSTALL.md` est complet et couvre Windows, Linux, Docker et les modes alternatifs. La séparation des prérequis par composant est claire. Points de déduction : `README.md` racine absent (point d'entrée naturel d'un développeur), Python 3.14 détecté dans les `__pycache__` alors que les requirements ciblent 3.10–3.12 (risque de confusion), nécessité d'un GPU obligatoire pour la démo complète (barrière hardware).
+`INSTALL.md` est complet et couvre Windows, Linux et le mode natif Ollama. Points de déduction : Python 3.14 détecté dans certains environnements alors que les requirements ciblent 3.10–3.12.
 
 ### Préparation à la démo
 
 **Score : 8.5/10**
 
-`REVIEW.md` et la section checklist de `DEPLOYMENT.md` sont excellents : blockers P0/P1 identifiés, questions de secours préparées, ce-qu'il-faut-dire/ne-pas-dire clairement délimité. Le scénario CTF est pédagogiquement fort. Points de déduction : première mise en route longue (15 min de téléchargement HF obligatoire), `README.md` manquant peut déstabiliser un évaluateur qui commence par ce fichier.
+`REVIEW.md` et la section checklist de `DEPLOYMENT.md` sont excellents. La démo native via `start.ps1` réduit le temps de mise en route. Points de déduction : premier `ollama pull` peut prendre quelques minutes selon la connexion.
 
 ---
 

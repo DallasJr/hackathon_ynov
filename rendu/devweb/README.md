@@ -36,12 +36,24 @@ docker compose up -d
 
 ## Configuration de l'URL API
 
-Par défaut : `http://localhost:8080`
+Par défaut : `http://localhost:8080` (API FastAPI qui relaie vers Ollama)
 
 Override possible :
 
 1. **Paramètre URL** : `http://localhost:3000?api=http://localhost:8080`
 2. **localStorage** : clé `techcorp_api_base_url` (persisté après premier chargement avec `?api=`)
+
+### Mode Ollama direct (PDF hackathon)
+
+Le PDF hackathon mentionne la possibilité de connecter le frontend directement à Ollama sur `http://localhost:11434`. Ce mode n'est **pas recommandé** pour la démo (les endpoints Ollama `/api/generate` diffèrent des endpoints FastAPI `/chat`, `/health`, etc.), mais il est techniquement possible via la variable `?api=`.
+
+**Architecture recommandée** (et implémentée) :
+
+```
+Navigateur → FastAPI (localhost:8080) → Ollama (localhost:11434)
+```
+
+L'API FastAPI (`api/`) fait le pont entre l'interface web et Ollama. Elle expose les endpoints standard `/chat`, `/health`, `/status`, `/models` attendus par le frontend.
 
 Variable d'environnement côté API : `CORS_ORIGINS` (défaut `*`). Pour restreindre :
 

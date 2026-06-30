@@ -95,8 +95,8 @@ class TestApiNoHardcodedSecrets:
         assert violations == [], f"Secrets potentiels dans api/: {violations}"
 
     def test_api_no_auth_documented_open(self, repo_root: Path):
-        """L'API n'a pas d'authentification — documenté dans REST_API.md."""
-        doc = repo_root / "docs" / "api" / "REST_API.md"
+        """L'API n'a pas d'authentification — documenté dans API.md."""
+        doc = repo_root / "API.md"
         assert doc.is_file()
         text = doc.read_text(encoding="utf-8").lower()
         assert "auth" in text or "sans authentification" in text or "cors" in text

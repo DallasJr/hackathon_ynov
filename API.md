@@ -2,8 +2,6 @@
 
 Documentation des endpoints REST exposés par l'API FastAPI (`api/`). L'API fait office de **proxy** entre le frontend DEV WEB et **Triton Inference Server** (`phi35_financial`).
 
-Documentation complémentaire (détail fichier par fichier) : [docs/api/REST_API.md](docs/api/REST_API.md).
-
 ---
 
 ## Base URL

@@ -27,6 +27,12 @@ class HealthResponse(BaseModel):
     triton_ready: bool
     triton_status_code: int
     triton_detail: Optional[str] = None
+    active_backend: Optional[str] = Field(
+        None, description="Backend d'inférence actif (triton | ollama | local | demo | none)"
+    )
+    inference_status: Optional[str] = Field(
+        None, description="État global : ready | demo | unavailable"
+    )
 
 
 class StatusResponse(BaseModel):
@@ -38,6 +44,12 @@ class StatusResponse(BaseModel):
     ollama_url: Optional[str] = None
     ollama_model: Optional[str] = None
     active_backend: Optional[str] = None
+    inference_backend: Optional[str] = Field(
+        None, description="Alias de active_backend pour l'affichage frontend"
+    )
+    inference_status: Optional[str] = Field(
+        None, description="État global : ready | demo | unavailable"
+    )
 
 
 class ModelsResponse(BaseModel):

@@ -4,35 +4,107 @@ Guide d'installation pas à pas pour l'environnement local ou serveur GPU. Pour 
 
 ---
 
-## Prérequis
+## Lancement rapide (sans Docker)
+
+> **Recommandé pour la démo / hackathon.** Pas besoin de Docker ni GPU.
+
+### Prérequis
+
+- [Ollama](https://ollama.com/download) installé nativement (Windows, macOS ou Linux)
+- Python 3.10+
+
+### Option A — Script automatique (Windows)
+
+```powershell
+# Lance Ollama + API + frontend en une commande
+.\start.ps1
+```
+
+Le script :
+1. Vérifie qu'Ollama est installé
+2. Démarre `ollama serve` si nécessaire
+3. Télécharge `phi3:mini` si absent (~2.3 GB, une seule fois)
+4. Installe les dépendances Python
+5. Démarre l'API FastAPI sur `:8080`
+6. Démarre le frontend sur `:3000`
+7. Ouvre le navigateur automatiquement
+
+Pour arrêter : `.\stop.ps1`
+
+### Option B — Script automatique (Linux / macOS / WSL)
+
+```bash
+chmod +x start.sh
+./start.sh
+```
+
+### Option C — Lancement manuel étape par étape
+
+```bash
+# 1. Installer Ollama : https://ollama.com/download
+
+# 2. Tirer le modèle (une seule fois)
+ollama pull phi3:mini
+
+# 3. Démarrer Ollama (si pas déjà lancé)
+ollama serve
+
+# 4. Installer les dépendances Python
+pip install -r api/requirements.txt
+
+# 5. Démarrer l'API FastAPI
+uvicorn api.main:app --host 0.0.0.0 --port 8080
+
+# 6. Dans un autre terminal, servir le frontend
+python -m http.server 3000 --directory rendu/devweb
+
+# 7. Ouvrir http://localhost:3000
+```
+
+### URLs de la stack native
+
+| Service | URL |
+|---------|-----|
+| Interface chat | http://localhost:3000 |
+| API (Swagger) | http://localhost:8080/docs |
+| Statut API | http://localhost:8080/status |
+| Ollama | http://localhost:11434 |
+
+### Variables `.env` pour le mode natif
+
+```env
+DEMO_MODE=false
+OLLAMA_URL=http://localhost:11434
+OLLAMA_MODEL=phi3:mini
+TRITON_URL=http://localhost:8000   # ignoré si Triton absent
+```
+
+---
+
+## Prérequis (installation complète)
 
 ### Matériel
 
 | Composant | Minimum | Recommandé |
 |-----------|---------|------------|
-| GPU NVIDIA | 6 Go VRAM (4-bit local) | 8–12 Go VRAM (Triton FP16) |
-| RAM système | 16 Go | 32 Go |
-| Disque | 20 Go libres | 30 Go+ (cache HuggingFace) |
+| RAM système | 8 Go | 16 Go |
+| Disque | 5 Go libres | 10 Go+ (modèle Ollama ~2.3 Go) |
+| GPU NVIDIA | Optionnel | Requis pour chat LoRA local ou pipeline médical |
 
 ### Logiciels
 
 | Outil | Version | Usage |
 |-------|---------|-------|
-| [Docker](https://docs.docker.com/get-docker/) | 24+ | Stack Triton + API + web |
-| [Docker Compose](https://docs.docker.com/compose/) | v2 | Orchestration (`docker compose`) |
-| [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html) | Récent | GPU dans les conteneurs |
-| Python | 3.10–3.12 | Tests, scripts locaux, entraînement médical |
+| [Ollama](https://ollama.com/download) | Récent | Inférence native (mode démo) |
+| Python | 3.10–3.12 | API, tests, scripts, entraînement médical |
 | Git | 2.x | Cloner le dépôt |
 
-### Windows
+> **Docker n'est plus utilisé.** Les fichiers `docker-compose.yml` et Dockerfiles ont été supprimés. Utiliser `.\start.ps1` (Windows) ou `./start.sh` (Linux/macOS).
 
-- **WSL2** avec drivers NVIDIA est recommandé pour l'inférence GPU via Docker.
-- Sans GPU : possible en CPU (très lent) en modifiant `KIND_GPU` → `KIND_CPU` dans `model_repository/phi35_financial/config.pbtxt`.
+### Options avancées (hors démo)
 
-### Alternative sans Docker
-
-- **Ollama** : voir `ollama_server/Modelfile` (Phi-3.5 natif, port `11434`).
-- **Chat local LoRA** : `scripts/simple_chat.py` (Phi-3-mini + adapter, 4-bit).
+- **Chat local LoRA** : `scripts/simple_chat.py` (Phi-3-mini + adapter, 4-bit, GPU requis).
+- **Config Triton (référence INFRA)** : `tritton_server/model_repository/` — documentation uniquement, non exécutée en démo.
 
 ---
 
@@ -89,44 +161,20 @@ Voir [MODEL.md](MODEL.md) pour les détails d'incompatibilité.
 
 ---
 
-## 3. Installation Docker (stack complète)
+## 3. Docker — option supprimée
 
-Depuis la racine du dépôt :
+L'orchestration Docker (`docker-compose.yml`, Dockerfiles) a été **retirée du dépôt**. La démo hackathon utilise exclusivement le lancement natif :
 
-```bash
-docker compose up --build -d
+```powershell
+.\start.ps1          # Windows
+./start.sh           # Linux / macOS
 ```
 
-Services démarrés :
-
-| Service | Conteneur | Port |
-|---------|-----------|------|
-| `triton` | `triton-phi35-financial` | 8000, 8001, 8002 |
-| `api` | `techcorp-api` | 8080 |
-| `web` | `techcorp-web` | 3000 |
-
-Le premier démarrage peut prendre **5 à 15 minutes** (téléchargement des poids HuggingFace dans le volume `hf-cache`).
-
-Suivre les logs :
-
-```bash
-docker compose logs -f triton
-```
-
-Vérifier la santé :
-
-```bash
-curl http://localhost:8000/v2/health/ready
-curl http://localhost:8080/status
-```
-
-Ouvrir l'interface : http://localhost:3000
+La configuration Triton dans `tritton_server/model_repository/` est conservée comme **référence INFRA** (livraison hackathon), sans exécution Docker.
 
 ---
 
 ## 4. Installation API seule (développement)
-
-Si Triton tourne déjà (Docker ou manuel) :
 
 ```bash
 pip install -r api/requirements.txt
@@ -135,14 +183,16 @@ pip install -r api/requirements.txt
 **Linux / macOS :**
 
 ```bash
-export TRITON_URL=http://localhost:8000
+export OLLAMA_URL=http://localhost:11434
+export OLLAMA_MODEL=phi3:mini
 uvicorn api.main:app --reload --host 0.0.0.0 --port 8080
 ```
 
 **Windows PowerShell :**
 
 ```powershell
-$env:TRITON_URL="http://localhost:8000"
+$env:OLLAMA_URL="http://localhost:11434"
+$env:OLLAMA_MODEL="phi3:mini"
 uvicorn api.main:app --reload --host 0.0.0.0 --port 8080
 ```
 
@@ -214,10 +264,10 @@ Charge Phi-3-mini + adapter `models/phi3_financial/` en **4-bit** (bitsandbytes,
 
 | Problème | Solution |
 |----------|----------|
-| `CUDA out of memory` | Réduire `MAX_NEW_TOKENS` ; GPU plus grande VRAM |
-| Health check Triton timeout | Attendre le premier pull HF ; `start_period: 600s` dans Compose |
-| API 502 sur `/chat` | Vérifier `docker compose logs triton` ; Triton pas encore prêt |
-| Pas de GPU détecté | Vérifier `nvidia-smi` et NVIDIA Container Toolkit |
+| Ollama introuvable | Installer depuis https://ollama.com/download puis relancer `.\start.ps1` |
+| Modèle absent | `ollama pull phi3:mini` (fait automatiquement par `start.ps1`) |
+| API 502 sur `/chat` | Vérifier qu'Ollama tourne : `curl http://localhost:11434/api/tags` |
+| Port 8080 ou 3000 occupé | `.\stop.ps1` puis relancer, ou tuer le processus bloquant |
 | CORS bloqué | Définir `CORS_ORIGINS=http://localhost:3000` dans `.env` |
 
 ---

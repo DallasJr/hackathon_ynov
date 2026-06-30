@@ -26,7 +26,7 @@ except ImportError:
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -109,7 +109,28 @@ app = FastAPI(
 
 @app.get("/", include_in_schema=False)
 async def root():
-    return RedirectResponse(url="/docs")
+    return RedirectResponse(url="/docs", status_code=307)
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon():
+    return Response(status_code=204)
+
+
+# CSP stricte pour l'API JSON ; assouplie pour Swagger/ReDoc (CDN jsdelivr).
+_API_CSP = "default-src 'none'"
+_DOCS_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "img-src 'self' data: https://fastapi.tiangolo.com; "
+    "font-src 'self' https://cdn.jsdelivr.net; "
+    "connect-src 'self'"
+)
+
+
+def _is_docs_path(path: str) -> bool:
+    return path == "/openapi.json" or path.startswith("/docs") or path.startswith("/redoc")
 
 
 app.state.limiter = limiter
@@ -138,8 +159,9 @@ async def add_security_headers(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-XSS-Protection"] = "1; mode=block"
-    # L'API ne sert que du JSON — politique CSP restrictive
-    response.headers["Content-Security-Policy"] = "default-src 'none'"
+    response.headers["Content-Security-Policy"] = (
+        _DOCS_CSP if _is_docs_path(request.url.path) else _API_CSP
+    )
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
 
@@ -199,6 +221,39 @@ async def _ollama_ready_cached() -> bool:
     result = await ollama_is_ready()
     _ollama_ready_cache = (result, time.time())
     return result
+
+
+def _invalidate_triton_cache() -> None:
+    global _triton_ready_cache
+    _triton_ready_cache = (False, time.time())
+
+
+async def _get_active_backend() -> str:
+    """Détermine le backend d'inférence actuellement utilisable."""
+    if await _triton_is_ready():
+        return "triton"
+    if is_ollama_enabled() and await _ollama_ready_cached():
+        return "ollama"
+    if is_local_inference_enabled():
+        return "local"
+    if is_demo_mode():
+        return "demo"
+    return "none"
+
+
+async def _resolve_active_backend(triton_ready: bool | None = None) -> str:
+    """Recalcule le backend si Triton n'est pas réellement prêt (évite cache obsolète)."""
+    if triton_ready is False:
+        _invalidate_triton_cache()
+    return await _get_active_backend()
+
+
+def _inference_status(backend: str) -> str:
+    if backend in ("triton", "ollama", "local"):
+        return "ready"
+    if backend == "demo":
+        return "demo"
+    return "unavailable"
 
 
 async def _infer_message(clean_message: str, model: str) -> tuple[str, str]:
@@ -278,35 +333,32 @@ async def chat(request: Request, body: ChatRequest) -> ChatResponse:
 @app.post("/health", response_model=HealthResponse)
 @limiter.limit("120/minute")
 async def health(request: Request) -> HealthResponse:
-    """Vérifie l'état de l'API et de Triton."""
+    """Vérifie l'état de l'API et du backend d'inférence actif."""
     try:
         status_code, detail = await triton.health_ready()
+        triton_ready = status_code == 200
     except Exception as exc:
         logger.warning("Health check Triton échoué : %s", exc)
-        fallback = active_fallback_mode()
-        return HealthResponse(
-            status="ok" if fallback != "none" else "degraded",
-            api="ok",
-            triton_ready=False,
-            triton_status_code=0,
-            triton_detail=(
-                f"Triton inaccessible; repli={fallback}"
-                if fallback != "none"
-                else "Triton inaccessible"
-            ),
-        )
-    triton_ready = status_code == 200
-    fallback = active_fallback_mode()
-    overall_ok = triton_ready or fallback != "none"
+        triton_ready = False
+        status_code = 0
+        detail = "Triton inaccessible"
+
+    backend = await _resolve_active_backend(triton_ready)
+    inf_status = _inference_status(backend)
     detail_text = detail.strip() or None
-    if not triton_ready and fallback != "none":
-        detail_text = f"{detail_text or 'Triton inaccessible'}; repli={fallback}"
+    if not triton_ready and backend not in ("none", "triton"):
+        detail_text = f"{detail_text or 'Triton inaccessible'}; backend actif={backend}"
+    elif not triton_ready and backend == "none":
+        detail_text = detail_text or "Triton inaccessible"
+
     return HealthResponse(
-        status="ok" if overall_ok else "degraded",
+        status="ok" if inf_status in ("ready", "demo") else "degraded",
         api="ok",
         triton_ready=triton_ready,
         triton_status_code=status_code,
         triton_detail=detail_text,
+        active_backend=backend,
+        inference_status=inf_status,
     )
 
 
@@ -331,17 +383,8 @@ async def models(request: Request) -> ModelsResponse:
 async def status(request: Request) -> StatusResponse:
     """Retourne le statut et la version de l'API."""
     uptime_s = round(time.time() - _START_TIME)
-    # Determine active backend for status display (uses cached health checks)
-    if await _triton_is_ready():
-        backend = "triton"
-    elif is_ollama_enabled() and await _ollama_ready_cached():
-        backend = "ollama"
-    elif is_local_inference_enabled():
-        backend = "local"
-    elif is_demo_mode():
-        backend = "demo"
-    else:
-        backend = "none"
+    backend = await _resolve_active_backend()
+    inf_status = _inference_status(backend)
     return StatusResponse(
         api="ok",
         version=API_VERSION,
@@ -351,4 +394,6 @@ async def status(request: Request) -> StatusResponse:
         ollama_url=get_ollama_url() if is_ollama_enabled() else None,
         ollama_model=get_ollama_model() if is_ollama_enabled() else None,
         active_backend=backend,
+        inference_backend=backend,
+        inference_status=inf_status,
     )

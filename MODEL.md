@@ -2,8 +2,6 @@
 
 Documentation des modèles IA du projet : modèle financier de production, adapter LoRA hérité, pipeline médical expérimental et stratégies de quantization.
 
-Analyse technique détaillée : [docs/ia/PHI35_FINANCIAL.md](docs/ia/PHI35_FINANCIAL.md).
-
 ---
 
 ## Vue d'ensemble
@@ -237,4 +235,3 @@ Port par défaut : `11434`. Non intégré au `docker-compose.yml` actuel.
 - [SECURITY.md](SECURITY.md) — impact backdoor sur LoRA
 - [DEPLOYMENT.md](DEPLOYMENT.md) — modes de déploiement Triton
 - [ARCHITECTURE.md](ARCHITECTURE.md) — flux modèle
-- [docs/ia/PHI35_FINANCIAL.md](docs/ia/PHI35_FINANCIAL.md) — analyse approfondie
